@@ -37,7 +37,7 @@ Custom binary payload structure designed for extreme efficiency.
 
 1. **Clone the Repository:**
    ```bash
-   git clone https://github.com/naghulpranavks/gemma4.git && cd gemma4
+   git clone https://github.com/naghulpranavks/eco-acoustic-mesh.git && cd eco-acoustic-mesh
    ```
 2. **Install Dependencies:**
    ```bash
