@@ -1,7 +1,8 @@
 import time
-import requests
-import cv2  # OpenCV for camera/image handling
+import httpx
 from ultralytics import YOLO
+
+from sentinel.comms.payload import ThreatCode
 
 # ---------------------------------------------------------
 # Configuration
@@ -12,50 +13,65 @@ GATEWAY_URL = "http://localhost:8000/api/simulate"
 # Your Sentinel Node ID (e.g., Node 6 for a new Camera Node)
 NODE_ID = 6
 
-# Load the model you downloaded from Roboflow
-# Note: You must put the actual path to your downloaded best.pt file here!
+# Load the YOLOv8 model (ultralytics downloads yolov8n.pt on first run if missing)
+# Replace with a path to custom-trained weights (e.g., best.pt) if available.
 try:
-    model = YOLO("yolov8n.pt") 
+    model = YOLO("yolov8n.pt")
     print("Model loaded successfully!")
 except Exception as e:
     print(f"Warning: Could not load model. Error: {e}")
     model = None
 
 # ---------------------------------------------------------
-# Threat Mapping (matches payload.py ThreatCode)
+# Threat Mapping (matches sentinel/comms/payload.py ThreatCode)
 # ---------------------------------------------------------
-# Roboflow might output class names like 'poacher' or 'vehicle'
-# We map these to our binary protocol codes
+# Map YOLOv8 class names to Eco-Mesh binary protocol ThreatCode values
 CLASS_MAP = {
-    "person": 0x0A,  # Map YOLO's 'person' to our POACHER alert
-    "car": 0x03,     # Map 'car' to VEHICLE alert
-    "truck": 0x03    # Map 'truck' to VEHICLE alert
+    "person": ThreatCode.POACHER,  # Map YOLO's 'person' to POACHER alert
+    "car": ThreatCode.VEHICLE,     # Map 'car' to VEHICLE alert
+    "truck": ThreatCode.VEHICLE,   # Map 'truck' to VEHICLE alert
 }
 
-def build_lora_payload(threat_code, confidence_pct):
+
+def build_lora_payload(threat_code: ThreatCode, confidence_pct: int) -> dict:
     """
-    Builds the 20-byte EcoMesh binary payload.
-    (Simplified version of what the C++ firmware does)
+    Build a decoded Eco-Mesh alert payload matching gateway /api/simulate schema.
     """
-    # 0x01 = Protocol Version
-    # Node ID
-    # Threat Code
-    # Confidence (hex)
-    # ... mock GPS for demo purposes ...
-    
-    # Format: Version(1) Node(1) Threat(1) Conf(1) Lat(4) Lon(4) Temp(2) Bat(1) Audio(1) Padding(4)
-    # Here we just generate the exact JSON the gateway expects to simulate the LoRa bridge
+    now = int(time.time())
+    if confidence_pct >= 80:
+        severity = "critical"
+    elif confidence_pct >= 60:
+        severity = "warning"
+    else:
+        severity = "info"
+
     return {
-        "hex_payload": "mock_camera_payload", # The gateway usually decodes this
         "msg_type": "alert",
-        "node_id": NODE_ID,
-        "threat_class": threat_code,
-        "confidence": confidence_pct,
-        "latitude": -1.5000,   # Mock camera GPS
-        "longitude": 35.2000,
-        "battery_pct": 95,
-        "cpu_temp_c": 45,
-        "audio_db": 0          # Cameras don't report audio DB
+        "threat": {
+            "class": threat_code.name,
+            "code": int(threat_code),
+            "confidence": confidence_pct,
+            "severity": severity,
+        },
+        "location": {
+            "latitude": -1.5000,   # Mock camera GPS
+            "longitude": 35.2000,
+            "gps_valid": True,
+        },
+        "timestamp": now,
+        "timestamp_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "node": {
+            "id": NODE_ID,
+            "name": f"Camera Node #{NODE_ID}",
+            "battery_pct": 95,
+            "cpu_temp_c": 45,
+            "audio_db": 0,         # Cameras don't report audio dB
+        },
+        "flags": {
+            "gps_valid": True,
+            "solar_charging": True,
+            "buffer_overflow": False,
+        },
     }
 
 def process_image(image_path):
@@ -90,9 +106,11 @@ def process_image(image_path):
                 # Send the alert to the gateway
                 payload = build_lora_payload(threat_code, conf_pct)
                 try:
-                    response = requests.post(GATEWAY_URL, json=payload)
+                    response = httpx.post(GATEWAY_URL, json=payload, timeout=5)
                     if response.status_code == 200:
                         print("✅ Alert transmitted to Gateway successfully!")
+                    else:
+                        print(f"❌ Gateway returned HTTP {response.status_code}")
                 except Exception as e:
                     print(f"❌ Failed to reach Gateway: {e}")
 
